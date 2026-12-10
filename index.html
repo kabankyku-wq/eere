@@ -274,6 +274,11 @@
   <script>
     let items = [];
 
+    function normalizeGrade(val) {
+      const n = Number(val);
+      return [2, 3, 4, 5].includes(n) ? n : null;
+    }
+
     function normalizeCoef(val) {
       const n = Number(val);
       return [1, 2, 3].includes(n) ? n : 1;
@@ -369,9 +374,9 @@
             cy: (y0 + y1) / 2
           });
         } else if (cleaned.length === 2) {
-          const g = Number(cleaned[0]);
+          const g = normalizeGrade(cleaned[0]);
           const rawCoef = Number(cleaned[1]);
-          if (g >= 2 && g <= 5 && rawCoef >= 1 && rawCoef <= 5) {
+          if (g && rawCoef >= 1 && rawCoef <= 5) {
             tokens.push({
               digit: g,
               area: (width * 0.65) * height,
@@ -389,8 +394,11 @@
 
       if (tokens.length === 0) {
         const fallbackText = data?.text || '';
-        const matches = fallbackText.match(/\b[2-5]\b/g);
-        return matches ? matches.map(d => ({ grade: Number(d), coef: 1 })) : [];
+        const matches = fallbackText.match(/\b[2-5]\b/g) || [];
+        return matches
+          .map(d => normalizeGrade(d))
+          .filter(Boolean)
+          .map(grade => ({ grade, coef: 1 }));
       }
 
       const maxArea = Math.max(...tokens.map(t => t.area));
@@ -398,8 +406,9 @@
       const coefDigits = [];
 
       for (const t of tokens) {
-        if (t.area >= maxArea * 0.32 && t.digit >= 2 && t.digit <= 5) {
-          mainGrades.push(t);
+        const validGrade = normalizeGrade(t.digit);
+        if (t.area >= maxArea * 0.32 && validGrade) {
+          mainGrades.push({ ...t, digit: validGrade });
         } else if (t.digit >= 1 && t.digit <= 5) {
           coefDigits.push({ ...t, coef: normalizeCoef(t.digit) });
         }
@@ -415,37 +424,42 @@
 
       const usedCoefIndices = new Set();
 
-      return mainGrades.map(g => {
-        if (g.presetCoef) {
-          return { grade: g.grade, coef: normalizeCoef(g.presetCoef) };
-        }
+      return mainGrades
+        .map(g => {
+          const validGrade = normalizeGrade(g.digit);
+          if (!validGrade) return null;
 
-        let bestIdx = -1;
-        let bestDist = Infinity;
-        const maxDx = g.width * 2.6;
-        const maxDy = g.height * 2.0;
-
-        coefDigits.forEach((c, idx) => {
-          if (usedCoefIndices.has(idx)) return;
-          const dx = c.cx - g.cx;
-          const dy = c.cy - g.cy;
-
-          if (dx >= -g.width * 0.2 && dx <= maxDx && dy >= -g.height * 0.3 && dy <= maxDy) {
-            const dist = Math.hypot(dx, dy);
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestIdx = idx;
-            }
+          if (g.presetCoef) {
+            return { grade: validGrade, coef: normalizeCoef(g.presetCoef) };
           }
-        });
 
-        if (bestIdx !== -1) {
-          usedCoefIndices.add(bestIdx);
-          return { grade: g.grade, coef: coefDigits[bestIdx].coef };
-        }
+          let bestIdx = -1;
+          let bestDist = Infinity;
+          const maxDx = g.width * 2.6;
+          const maxDy = g.height * 2.0;
 
-        return { grade: g.grade, coef: 1 };
-      });
+          coefDigits.forEach((c, idx) => {
+            if (usedCoefIndices.has(idx)) return;
+            const dx = c.cx - g.cx;
+            const dy = c.cy - g.cy;
+
+            if (dx >= -g.width * 0.2 && dx <= maxDx && dy >= -g.height * 0.3 && dy <= maxDy) {
+              const dist = Math.hypot(dx, dy);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = idx;
+              }
+            }
+          });
+
+          if (bestIdx !== -1) {
+            usedCoefIndices.add(bestIdx);
+            return { grade: validGrade, coef: coefDigits[bestIdx].coef };
+          }
+
+          return { grade: validGrade, coef: 1 };
+        })
+        .filter(Boolean);
     }
 
     photoInput.addEventListener('change', async (e) => {
@@ -479,7 +493,9 @@
       }
     });
 
-    function addGrade(grade) {
+    function addGrade(rawGrade) {
+      const grade = normalizeGrade(rawGrade);
+      if (!grade) return;
       const coef = normalizeCoef(manualCoefSelect.value);
       items.push({ grade, coef });
       render();
@@ -504,9 +520,19 @@
     }
 
     function render() {
+      const validItems = items
+        .map(item => {
+          const grade = normalizeGrade(item?.grade);
+          if (!grade) return null;
+          return { grade, coef: normalizeCoef(item?.coef) };
+        })
+        .filter(Boolean);
+
+      items = validItems;
+
       const count = items.length;
-      const totalWeight = items.reduce((acc, item) => acc + normalizeCoef(item.coef), 0);
-      const weightedSum = items.reduce((acc, item) => acc + item.grade * normalizeCoef(item.coef), 0);
+      const totalWeight = items.reduce((acc, item) => acc + item.coef, 0);
+      const weightedSum = items.reduce((acc, item) => acc + item.grade * item.coef, 0);
       const avg = totalWeight > 0 ? weightedSum / totalWeight : 0;
 
       avgDisplay.textContent = avg.toFixed(2);
@@ -520,11 +546,10 @@
 
       gradesList.innerHTML = '';
       items.forEach((item, idx) => {
-        const safeCoef = normalizeCoef(item.coef);
         const btn = document.createElement('button');
         btn.className = `grade-badge g-${item.grade}`;
-        btn.title = `Оценка ${item.grade} с коэффициентом ${safeCoef} (нажмите, чтобы удалить)`;
-        btn.innerHTML = `${item.grade}<span class="grade-coef">${safeCoef}</span>`;
+        btn.title = `Оценка ${item.grade} с коэффициентом ${item.coef} (нажмите, чтобы удалить)`;
+        btn.innerHTML = `${item.grade}<span class="grade-coef">${item.coef}</span>`;
         btn.onclick = () => removeGrade(idx);
         gradesList.appendChild(btn);
       });
